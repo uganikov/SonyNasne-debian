@@ -456,6 +456,7 @@ static void bcas_lock(void) {
 static void bcas_unlock(void) {
     if (bcas_lockfd >= 0) { sys3(SYS_close, bcas_lockfd, 0, 0); bcas_lockfd = -1; }
 }
+static int h264_mode = 0;   /* 1: XCode4 ハードウェア H.264 変換モード (0x80002, video_type=9) */
 static int open_streams_inner(struct svc *s, int is_sat);
 static int open_streams(struct svc *s, int is_sat) {
     int r;
@@ -501,15 +502,17 @@ static int open_streams_inner(struct svc *s, int is_sat) {
     }
     clr(ob_sec, 0x9ec / 4 + 2);
     set(0xb4, h_g0); set(0xb8, h_g1); set(0xbc, h_pt0); set(0xc0, h_pt1);
-    set(0xac, 0x8204141); set(0xb0, 0x80006); set(0xcc, is_sat ? 1 : 0); set(0xd4, 1);
-    set(0xd8, s->vpid); set(0xdc, s->vpid); set(0xe0, 0); set(0xe4, 0x1e8480); set(0xe8, 0x1e); set(0xec, 0x2d0); set(0xf0, 0x1e0);
+    set(0xac, 0x8204141); set(0xb0, h264_mode ? 0x80002 : 0x80006); set(0xcc, is_sat ? 1 : 0); set(0xd4, 1);
+    set(0xd8, s->vpid); set(0xdc, s->vpid); set(0xe0, h264_mode ? 9 : 0);
+    set(0xe4, h264_mode ? 0x7a1200 : 0x1e8480); set(0xe8, h264_mode ? 0x3c : 0x1e); set(0xec, 0x2d0); set(0xf0, 0x1e0);
     set(0xf4, na); set(0xf8, is_sat ? 1 : 0);
     for (a = 0; a < na; a++) {
         set(0x100 + a * 4, s->apid[a]);
         set(0x110 + a * 4, s->apid[a]);
     }
-    set(0x120, 0x10000); set(0x12c, 0x2dc6c0);
-    set(0x134, 0x300d8); set(0x138, 0x30); set(0x13c, s->pcr); set(0x140, 0x900000); set(0x144, 2); set(0x148, 3);
+    set(0x120, 0x10000); set(0x12c, h264_mode ? 0xb71b00 : 0x2dc6c0);
+    set(0x134, 0x300d8); set(0x138, h264_mode ? 0x10 : 0x30); set(0x13c, s->pcr);
+    set(0x140, h264_mode ? 0xd00000 : 0x900000); set(0x144, h264_mode ? 3 : 2); set(0x148, h264_mode ? 4 : 3);
     set(0x160, s->pn); set(0x178, s->ecm); set(0x184, 1); set(0x194, s->pn); set(0x19c, 0x40);
     set(0x1a0, 1 + na); set(0x1a4, s->vpid); set(0x204, s->ecm); set(0x264, s->vst);
     for (a = 0; a < na; a++) {
@@ -517,9 +520,17 @@ static int open_streams_inner(struct svc *s, int is_sat) {
         set(0x208 + a * 4, s->ecm);
         set(0x268 + a * 4, s->ast[a]);
     }
-    set(0x608, 0x21); set(0x67c, 0x10000); set(0x698, 0x30000); set(0x894, 0xc); set(0x898, 0x5b8d80); set(0x8a8, 0x2ee00); set(0x8ac, 0xbb80);
-    set(0x8b0, 2); set(0x8b4, 0x400); set(0x924, 2); set(0x940, 0xf03); set(0x950, 0x1e8480); set(0x954, 2); set(0x958, 3);
-    set(0x964, 0x1e8480); set(0x968, 2); set(0x96c, 3); set(0x978, 1); set(0x980, 2);
+    if (!h264_mode) { set(0x608, 0x21); set(0x67c, 0x10000); }
+    set(0x698, 0x30000); set(0x894, 0xc);
+    if (!h264_mode) set(0x898, 0x5b8d80);
+    set(0x8a8, 0x2ee00); set(0x8ac, 0xbb80);
+    set(0x8b0, 2); set(0x8b4, 0x400);
+    if (!h264_mode) set(0x924, 2);
+    set(0x940, h264_mode ? 0x503 : 0xf03);
+    if (h264_mode) set(0x94c, 1);
+    set(0x950, h264_mode ? 0x7a1200 : 0x1e8480); set(0x954, h264_mode ? 3 : 2); set(0x958, h264_mode ? 4 : 3);
+    set(0x964, h264_mode ? 0x2dc6c0 : 0x1e8480); set(0x968, h264_mode ? 3 : 2); set(0x96c, h264_mode ? 4 : 3);
+    set(0x978, na); set(0x980, 2);
     rv = ioc(ob_sec, 0x9ec, 0x30, 2000);
     lgx("open_streams SECUREDTS rv", rv);
     if (rv != 1) { err("復号ストリーム(OPEN_SECUREDTS)を開けない rv="); errhex(rv); err("\n"); return -1; }
@@ -1451,6 +1462,7 @@ static int listen_port(unsigned long port) {
                         else while (*p >= '0' && *p <= '9') { ts_id = ts_id * 10 + (*p - '0'); p++; }
                     } else if (starts(p, "sec=")) { p += 4; while (*p >= '0' && *p <= '9') { sec = sec * 10 + (*p - '0'); p++; } }
                     else if (starts(p, "si=")) { p += 3; si_only = (*p == '1'); while (*p >= '0' && *p <= '9') p++; }
+                    else if (starts(p, "h264=")) { p += 5; h264_mode = (*p == '1'); while (*p >= '0' && *p <= '9') p++; }
                     else break;
                 }
                 if (!parse_channel_str(ch_buf, &is_sat, &freq_val, &parsed_ts_id)) {
@@ -1484,6 +1496,7 @@ int main_c(long *sp) {
         else if (streq(a, "--scan-sat")) do_scan = 2;
         else if (streq(a, "--scan-all")) do_scan = 3;
         else if (streq(a, "-v")) verbose = 1;
+        else if (streq(a, "--h264")) h264_mode = 1;
         else if (streq(a, "--dual-tuner")) dual_mode = 1;       /* 地デジと衛星を同時に使う(試験的)。既定は従来どおり1系統 */
         else if (streq(a, "--device") || streq(a, "--lnb") || streq(a, "--udp") || streq(a, "--port") || streq(a, "--http")) ai++;
         else if (a[0] == '-' && a[1] == '-') { /* --b25 --strip 等の recpt1 オプションは無視 */ }
@@ -1492,7 +1505,7 @@ int main_c(long *sp) {
     if (port) { logv = 1; return listen_port(port); }        /* 待ち受け(親)は既定のシグナル動作のまま。各子プロセスがハンドラを設定する */
     set_sig(SIGINT_); set_sig(SIGTERM_); set_sig(SIGPIPE_);
     if (do_scan) return scan(1, do_scan == 2 ? 1 : do_scan == 3 ? 2 : 0);
-    if (npos < 3 - (freq_hz ? 1 : 0)) { err("usage: nasne-recpt1 [--sid N] [--tsid N] [-v] [--dual-tuner] <ch 13-62 | BS1-BS23(奇数。BS15_0 のようにスロット付きも可) | CS2-CS24(偶数) | --freq MHz> <秒数|-> <出力|->\n       nasne-recpt1 --scan [--scan-sat | --scan-all] | --listen <port>\n"); return 2; }
+    if (npos < 3 - (freq_hz ? 1 : 0)) { err("usage: nasne-recpt1 [--sid N] [--tsid N] [-v] [--h264] [--dual-tuner] <ch 13-62 | BS1-BS23(奇数。BS15_0 のようにスロット付きも可) | CS2-CS24(偶数) | --freq MHz> <秒数|-> <出力|->\n       nasne-recpt1 --scan [--scan-sat | --scan-all] | --listen <port>\n"); return 2; }
     {
         const char *chs, *secs, *dst;
         int is_sat = 0; unsigned long freq_val = 0, parsed_tsid = 0;
